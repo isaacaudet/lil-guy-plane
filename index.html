@@ -129,7 +129,8 @@
     box-shadow:0 18px 48px rgba(0,0,0,.6);
   }
   #pick[hidden]{display:none}
-  #pickArt{width:56px;height:56px;image-rendering:pixelated;display:block}
+  #pickArt{width:auto;height:56px;image-rendering:pixelated;display:block}
+  #pick.card #pickArt{height:90px}
   #pickForm{display:flex;align-items:center;gap:12px}
   #pickName{
     width:150px;background:none;border:0;border-bottom:1px solid rgba(255,255,255,.14);
@@ -160,6 +161,10 @@
   #seed{color:rgba(255,255,255,.5);font-variant-numeric:tabular-nums}
   #hint{transition:opacity .5s ease}
   #galleryView.touched #hint{opacity:0}
+  /* The look switches: the one in use is lit and underlined, so it reads
+     without colour alone. */
+  .look i{font-style:normal;color:rgba(255,255,255,.18);padding:0 5px}
+  .hud .look button[aria-pressed="true"]{color:rgba(255,255,255,.9);text-decoration:underline;text-underline-offset:3px}
 </style>
 </head>
 <body>
@@ -215,6 +220,12 @@
     <b>lil<i>_</i>guy</b>
     <p id="seed">&nbsp;</p>
     <p id="hint">drag to wander · pinch or scroll to zoom</p>
+    <p class="look">
+      <span role="group" aria-label="which guys">
+        <button type="button" id="artOg" aria-pressed="false">og</button><i aria-hidden="true">/</i><button type="button" id="artNew" aria-pressed="true">new</button>
+      </span>
+      &nbsp;&nbsp;<button type="button" id="cards" aria-pressed="false">cards</button>
+    </p>
     <p><button type="button" id="mode">order by colour →</button></p>
     <p><a href="#">← make your own</a></p>
   </div>

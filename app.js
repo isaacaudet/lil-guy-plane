@@ -32,20 +32,9 @@
   /* ================================================================ atlas */
 
   const PAD = 1;                       // transparent gutter, so tiles cannot bleed
-  const PITCH = ART + PAD * 2;
-  const COLS = 96, ROWS = 96;
-  const SLOTS = COLS * ROWS;
-
-  const atlas = document.createElement('canvas');
-  atlas.width = COLS * PITCH;
-  atlas.height = ROWS * PITCH;
-  const atlasCtx = atlas.getContext('2d');
-  const tile = atlasCtx.createImageData(ART, ART);
-
-  const sprites = new Map();           // seed → { slot, born, seen }
-  const owner = new Array(SLOTS).fill(null);
-  let nextSlot = 0;
   let frameId = 0;
+  // The maker, the wall and the pick panel paint through this one tile.
+  const tile = new ImageData(ART, ART);
 
   const rgbCache = new Map();
   function rgb(hex) {
@@ -75,36 +64,75 @@
     return pal;
   }
 
-  function spriteFor(seed) {
-    let s = sprites.get(seed);
-    if (s) { s.seen = frameId; return s; }
-
-    paint(seed);
-    // Never recycle a slot whose guy is on screen right now. Without this the
-    // ring of prefetched guys evicts the ones being drawn, and the two chase
-    // each other in a circle: everything is regenerated every frame and the
-    // plane stays empty however much budget it is given.
-    let slot = nextSlot, tries = 0;
-    while (tries++ < SLOTS) {
-      const held = owner[slot];
-      if (!held || sprites.get(held).seen < frameId - 1) break;
-      slot = (slot + 1) % SLOTS;
+  /** A guy as the club draws him: the library's own paint, catchlights and chase colours included. */
+  function paintNew(seed, img) {
+    const cfg = L.resolve(seed);
+    const grid = L.paint(L.compose(cfg), cfg, L.paletteOf(cfg));
+    const d = img.data;
+    d.fill(0);
+    for (let y = 0, p = 0; y < ART; y++) {
+      for (let x = 0; x < ART; x++, p += 4) {
+        const hex = grid[y][x];
+        if (!hex) continue;
+        const [r, g, b] = rgb(hex);
+        d[p] = r; d[p + 1] = g; d[p + 2] = b; d[p + 3] = 255;
+      }
     }
-    nextSlot = (slot + 1) % SLOTS;
-    if (owner[slot]) sprites.delete(owner[slot]);
-    owner[slot] = seed;
-
-    atlasCtx.putImageData(tile, (slot % COLS) * PITCH + PAD, ((slot / COLS) | 0) * PITCH + PAD);
-    s = { slot, born: performance.now(), seen: frameId };
-    sprites.set(seed, s);
-    return s;
   }
 
-  const drawSprite = (ctx, s, x, y, size) => ctx.drawImage(
-    atlas,
-    (s.slot % COLS) * PITCH + PAD, ((s.slot / COLS) | 0) * PITCH + PAD, ART, ART,
-    x, y, size, size
-  );
+  /** His trading card, as the club shows it: the library's card face, its first frame. */
+  const paintCard = (seed, img) => img.data.set(L.cardFaceAt(L.cardFace({ name: seed }), 0));
+
+  /**
+   * An atlas of tiles `tw` by `th`, filled by `fill(seed, imageData)`. The
+   * drifting field keeps one of plain guys; the plane swaps its own when the
+   * cards are turned on or off, since a card is a different shape of tile.
+   */
+  function makeAtlas(tw, th, cols, rows, fill) {
+    const px = tw + PAD * 2, py = th + PAD * 2, slots = cols * rows;
+    const cv = document.createElement('canvas');
+    cv.width = cols * px;
+    cv.height = rows * py;
+    const cx = cv.getContext('2d');
+    const img = cx.createImageData(tw, th);
+    const sprites = new Map();         // seed → { slot, born, seen }
+    const owner = new Array(slots).fill(null);
+    let nextSlot = 0;
+
+    function spriteFor(seed) {
+      let s = sprites.get(seed);
+      if (s) { s.seen = frameId; return s; }
+
+      fill(seed, img);
+      // Never recycle a slot whose guy is on screen right now. Without this the
+      // ring of prefetched guys evicts the ones being drawn, and the two chase
+      // each other in a circle: everything is regenerated every frame and the
+      // plane stays empty however much budget it is given.
+      let slot = nextSlot, tries = 0;
+      while (tries++ < slots) {
+        const held = owner[slot];
+        if (!held || sprites.get(held).seen < frameId - 1) break;
+        slot = (slot + 1) % slots;
+      }
+      nextSlot = (slot + 1) % slots;
+      if (owner[slot]) sprites.delete(owner[slot]);
+      owner[slot] = seed;
+
+      cx.putImageData(img, (slot % cols) * px + PAD, ((slot / cols) | 0) * py + PAD);
+      s = { slot, born: performance.now(), seen: frameId };
+      sprites.set(seed, s);
+      return s;
+    }
+
+    const draw = (ctx, s, x, y, w, h) => ctx.drawImage(
+      cv, (s.slot % cols) * px + PAD, ((s.slot / cols) | 0) * py + PAD, tw, th, x, y, w, h
+    );
+    const reset = () => { sprites.clear(); owner.fill(null); };
+    return { tw, th, fill, sprites, spriteFor, draw, reset };
+  }
+
+  const paintOg = (seed, img) => { paint(seed); img.data.set(tile.data); };
+  const tideAtlas = makeAtlas(ART, ART, 48, 48, paintOg);
 
   /* ================================================================ maker */
 
@@ -329,10 +357,10 @@
         const i = i0 + di;
         const lift = Math.sin(t * 0.42 + i * 0.85 + j * 0.35) * swell;
         const sway = Math.cos(t * 0.27 + j * 0.62) * swell * 0.55;
-        drawSprite(driftCtx, spriteFor(`tide ${i},${j}`),
+        tideAtlas.draw(driftCtx, tideAtlas.spriteFor(`tide ${i},${j}`),
           Math.round(i * TIDE_CELL + ox + sway),
           Math.round(j * TIDE_CELL + oy + lift),
-          size);
+          size, size);
       }
     }
     if (!calm()) requestAnimationFrame(driftFrame);
@@ -368,6 +396,34 @@
   const BG = '#08080a';
   const MIN_SCALE = 40, MAX_SCALE = 900, START_SCALE = 210;
   const MARGIN = 0.13;
+  const CARD_MARGIN = 0.06;
+
+  /**
+   * How the plane looks, kept in this browser. OG draws each cell's seed as
+   * the wall always has, from the frozen deal a plain name draws from. New
+   * draws him as the club deals guys now: the same cell with the current
+   * deal's prefix, so today's parts and weights, painted as the club paints
+   * him. Cards stands each one on his trading card.
+   */
+  const LOOK_STORE = 'lil_guy.plane.v1';
+  const look = (() => {
+    try {
+      const v = JSON.parse(localStorage.getItem(LOOK_STORE) || '{}');
+      return { art: v.art === 'og' ? 'og' : 'new', cards: v.cards === true };
+    } catch { return { art: 'new', cards: false }; }
+  })();
+  const prefix = () => (look.art === 'new' ? L.DEAL_PREFIX : '');
+
+  let ax = 1;                          // a cell's width, as a share of its height
+  let planeAtlas = null;
+
+  function setLook() {
+    planeAtlas = look.cards
+      ? makeAtlas(L.FACE_WIDTH, L.FACE_HEIGHT, 64, 64, paintCard)
+      : makeAtlas(ART, ART, 96, 96, look.art === 'new' ? paintNew : paintOg);
+    ax = look.cards ? (1 - 2 * CARD_MARGIN) * L.FACE_WIDTH / L.FACE_HEIGHT + 2 * CARD_MARGIN : 1;
+  }
+  setLook();
 
   const GLIDE_TAU = 340;   // ms — how long a throw keeps running
   const ZOOM_TAU = 70;     // ms — how quickly zoom settles
@@ -430,7 +486,7 @@
     const target = L.palettes.length * PER_PALETTE;
     const end = Math.min(target, pool.made + slice);
     for (; pool.made < end; pool.made++) {
-      const seed = `hue ${pool.made}`;
+      const seed = `${prefix()}hue ${pool.made}`;
       pool.buckets[L.resolve(seed).palette].push(seed);
     }
     // Uniform palette weights, so a bucket short of the target only means the
@@ -449,13 +505,13 @@
   }
 
   function seedAt(i, j) {
-    if (!ordered || !pool.ready) return `${i},${j}`;
+    if (!ordered || !pool.ready) return `${prefix()}${i},${j}`;
     const bands = pool.order.length;
     const band = ((j % bands) + bands) % bands;
     const bucket = pool.buckets[pool.order[band]];
     return bucket[mixHash(i, j) % bucket.length];
   }
-  const toWorldX = sx => cam.x + (sx - width / 2) / cam.scale;
+  const toWorldX = sx => cam.x + (sx - width / 2) / (cam.scale * ax);
   const toWorldY = sy => cam.y + (sy - height / 2) / cam.scale;
 
   /* ------------------------------------------------------------ the mesh */
@@ -561,7 +617,7 @@
    */
   function prefetch(deadline) {
     const s = cam.scale;
-    const halfW = width / (2 * s), halfH = height / (2 * s);
+    const halfW = width / (2 * s * ax), halfH = height / (2 * s);
 
     // Reach toward wherever the camera is heading, but never further than one
     // extra half-screen. An unbounded lead put the whole prefetch box off the
@@ -579,8 +635,8 @@
     for (let j = j0; j <= j1; j++) {
       for (let i = i0; i <= i1; i++) {
         const seed = seedAt(i, j);
-        if (sprites.has(seed)) continue;
-        spriteFor(seed);
+        if (planeAtlas.sprites.has(seed)) continue;
+        planeAtlas.spriteFor(seed);
         if (performance.now() > deadline) return true;
       }
     }
@@ -611,7 +667,7 @@
     } else cam.scale = cam.target;
 
     if (anchor) {
-      cam.x = anchor.wx - (anchor.sx - width / 2) / cam.scale;
+      cam.x = anchor.wx - (anchor.sx - width / 2) / (cam.scale * ax);
       cam.y = anchor.wy - (anchor.sy - height / 2) / cam.scale;
       if (!alive) anchor = null;
     }
@@ -661,7 +717,7 @@
           if (ordered && pool.made < L.palettes.length * PER_PALETTE) {
             const before = pool.ready;
             buildPool(700);
-            if (pool.ready !== before) { sprites.clear(); owner.fill(null); }
+            if (pool.ready !== before) planeAtlas.reset();
             run();
             return;
           }
@@ -689,8 +745,13 @@
     ctx.fillRect(0, 0, width, height);
 
     const s = cam.scale;
-    const inset = s * MARGIN;
-    const size = Math.round(s - inset * 2);
+    const sx = s * ax;
+    // A bare guy fills his square cell less a margin; a card stands the full
+    // height of his cell, and the cells are narrowed to the card's shape.
+    const insetY = s * (look.cards ? CARD_MARGIN : MARGIN);
+    const h = Math.round(s - insetY * 2);
+    const w = look.cards ? Math.round(h * L.FACE_WIDTH / L.FACE_HEIGHT) : h;
+    const insetX = (sx - w) / 2;
     const { i0, i1, j0, j1 } = span();
 
     // Two passes on purpose. Writing a tile into the atlas and then reading the
@@ -702,9 +763,9 @@
     let pending = false;
     for (let j = j0; j <= j1 && !pending; j++) {
       for (let i = i0; i <= i1; i++) {
-        if (sprites.has(seedAt(i, j))) continue;
+        if (planeAtlas.sprites.has(seedAt(i, j))) continue;
         if (performance.now() > deadline) { pending = true; break; }
-        spriteFor(seedAt(i, j));
+        planeAtlas.spriteFor(seedAt(i, j));
       }
     }
     if (!pending) prefetch(performance.now() + AHEAD);
@@ -712,7 +773,7 @@
     let fading = false;
     for (let j = j0; j <= j1; j++) {
       for (let i = i0; i <= i1; i++) {
-        const sprite = sprites.get(seedAt(i, j));
+        const sprite = planeAtlas.sprites.get(seedAt(i, j));
         if (!sprite) continue;
         sprite.seen = frameId;
 
@@ -724,10 +785,10 @@
         const fx = mesh.dx ? mesh.dx[k] || 0 : 0;
         const fy = mesh.dy ? mesh.dy[k] || 0 : 0;
 
-        drawSprite(ctx, sprite,
-          Math.round((i + fx - cam.x) * s + width / 2 + inset),
-          Math.round((j + fy - cam.y) * s + height / 2 + inset),
-          size);
+        planeAtlas.draw(ctx, sprite,
+          Math.round((i + fx - cam.x) * sx + width / 2 + insetX),
+          Math.round((j + fy - cam.y) * s + height / 2 + insetY),
+          w, h);
         if (alpha < 1) ctx.globalAlpha = 1;
       }
     }
@@ -793,7 +854,7 @@
       if (pinch > 0 && now > 0) {
         const wx = toWorldX(m.x), wy = toWorldY(m.y);
         cam.scale = cam.target = clamp(cam.scale * (now / pinch));
-        cam.x = wx - (m.x - width / 2) / cam.scale;
+        cam.x = wx - (m.x - width / 2) / (cam.scale * ax);
         cam.y = wy - (m.y - height / 2) / cam.scale;
         anchor = null;
       }
@@ -803,9 +864,9 @@
     }
 
     if (!dragging) return;
-    cam.x -= dx / cam.scale;
+    cam.x -= dx / (cam.scale * ax);
     cam.y -= dy / cam.scale;
-    sample(-dx / cam.scale, -dy / cam.scale, e.timeStamp);
+    sample(-dx / (cam.scale * ax), -dy / cam.scale, e.timeStamp);
     run();
   });
 
@@ -868,8 +929,8 @@
     const step = (e.shiftKey ? 260 : 90) / cam.scale;
     let handled = true;
     switch (e.key) {
-      case 'ArrowLeft':  cam.x -= step; break;
-      case 'ArrowRight': cam.x += step; break;
+      case 'ArrowLeft':  cam.x -= step / ax; break;
+      case 'ArrowRight': cam.x += step / ax; break;
       case 'ArrowUp':    cam.y -= step; break;
       case 'ArrowDown':  cam.y += step; break;
       case '+': case '=': zoomAt(cam.target * 1.35, width / 2, height / 2); break;
@@ -899,10 +960,16 @@
 
   function showPick(seed) {
     picked = seed;
-    paint(seed);
+    // Drawn as the plane draws him, card and all.
+    const { tw, th, fill } = planeAtlas;
     const src = document.createElement('canvas');
-    src.width = src.height = ART;
-    src.getContext('2d').putImageData(tile, 0, 0);
+    src.width = tw; src.height = th;
+    const sc = src.getContext('2d');
+    const img = sc.createImageData(tw, th);
+    fill(seed, img);
+    sc.putImageData(img, 0, 0);
+    pickArt.width = tw * 8; pickArt.height = th * 8;
+    pick.classList.toggle('card', look.cards);
     const c = pickArt.getContext('2d');
     c.imageSmoothingEnabled = false;
     c.clearRect(0, 0, pickArt.width, pickArt.height);
@@ -947,10 +1014,38 @@
     ordered = !ordered;
     modeLink.textContent = ordered ? 'scatter them \u2192' : 'order by colour \u2192';
     if (ordered && !pool.ready) buildPool(600);
-    sprites.clear();
-    owner.fill(null);
+    planeAtlas.reset();
     run();
   });
+
+  /* ------------------------------------------------------------ the look */
+
+  const artButtons = { og: document.getElementById('artOg'), new: document.getElementById('artNew') };
+  const cardsButton = document.getElementById('cards');
+
+  function showLook() {
+    for (const [art, b] of Object.entries(artButtons)) b.setAttribute('aria-pressed', String(look.art === art));
+    cardsButton.setAttribute('aria-pressed', String(look.cards));
+  }
+
+  function changeLook(next) {
+    Object.assign(look, next);
+    try { localStorage.setItem(LOOK_STORE, JSON.stringify(look)); } catch {}
+    // A colour-ordered pool is made of one deal's seeds, so a new deal starts it again.
+    if ('art' in next) {
+      Object.assign(pool, { ready: false, order: null, buckets: null, made: 0 });
+      if (ordered) buildPool(600);
+    }
+    setLook();
+    showLook();
+    hidePick();
+    run();
+  }
+
+  artButtons.og.addEventListener('click', () => look.art !== 'og' && changeLook({ art: 'og' }));
+  artButtons.new.addEventListener('click', () => look.art !== 'new' && changeLook({ art: 'new' }));
+  cardsButton.addEventListener('click', () => changeLook({ cards: !look.cards }));
+  showLook();
 
   function readout() {
     const sx = pointer ? pointer.x : width / 2;
